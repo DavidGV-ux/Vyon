@@ -11,7 +11,33 @@ import { OpenAICompatibleProvider } from '../infrastructure/ai/openai-compatible
 import { InMemoryAnalysisCache } from '../infrastructure/ai/in-memory-analysis-cache.js'
 import { WhisperTranscriber } from '../infrastructure/audio/whisper-transcriber.js'
 import { SupabaseAuthAdapter, NoopAuthAdapter } from '../infrastructure/auth/supabase-auth.js'
-import { TwilioWhatsAppProvider, UnconfiguredMessagingProvider } from '../infrastructure/messaging/twilio-whatsapp-provider.js'
+import { createSupabaseStore } from '../infrastructure/persistence/supabase-store.js'
+import {
+  SupabaseSubscriptionRepository,
+  SupabaseInvoiceRepository,
+  SupabaseReceiptRepository,
+  SupabasePaymentRepository,
+  SupabaseAudioJobRepository,
+} from '../infrastructure/persistence/supabase-billing-repositories.js'
+import {
+  SupabaseWorkspaceRepository,
+  SupabaseProjectRepository,
+  SupabaseTaskRepository,
+} from '../infrastructure/persistence/supabase-task-repositories.js'
+import {
+  InMemoryWorkspaceRepository,
+  InMemoryProjectRepository,
+  InMemoryTaskRepository,
+} from '../infrastructure/task/in-memory-task-repositories.js'
+import { SupabaseExpenseRepository } from '../infrastructure/persistence/supabase-expense-repository.js'
+import { InMemoryExpenseRepository } from '../infrastructure/persistence/in-memory-expense-repository.js'
+import type { WorkspaceRepositoryPort, ProjectRepositoryPort, TaskRepositoryPort } from '../domain/task/ports.js'
+import type { ExpenseRepositoryPort } from '../domain/vyon-os/ports.js'
+import type { SubscriptionRepositoryPort } from '../domain/billing/ports.js'
+import type { InvoiceRepositoryPort, ReceiptRepositoryPort } from '../domain/invoices/ports.js'
+import type { PaymentRepositoryPort } from '../domain/payments/ports.js'
+import type { AudioJobRepositoryPort } from '../domain/audio-jobs/ports.js'
+import { TwilioWhatsAppProvider, MetaWhatsAppProvider, UnconfiguredMessagingProvider } from '../infrastructure/messaging/twilio-whatsapp-provider.js'
 import { FileMessageTemplateRepository } from '../infrastructure/messaging/file-message-template-repository.js'
 import { InMemoryEngagementRepository } from '../infrastructure/messaging/in-memory-engagement-repository.js'
 import { SendWhatsAppMessageUseCase } from '../application/use-cases/send-whatsapp-message.js'
@@ -26,6 +52,21 @@ import type { MessagingProviderPort } from '../domain/messaging/ports.js'
 import type { AuthPort } from '../infrastructure/auth/supabase-auth.js'
 import type { AppConfig } from '../infrastructure/config/config.js'
 
+export type BillingRepositories = {
+  readonly subscriptions: SubscriptionRepositoryPort
+  readonly invoices: InvoiceRepositoryPort
+  readonly receipts: ReceiptRepositoryPort
+  readonly payments: PaymentRepositoryPort
+  readonly jobs: AudioJobRepositoryPort
+}
+
+export type TaskRepositories = {
+  readonly workspaces: WorkspaceRepositoryPort
+  readonly projects: ProjectRepositoryPort
+  readonly tasks: TaskRepositoryPort
+  readonly expenses: ExpenseRepositoryPort
+}
+
 export type Container = {
   readonly config: AppConfig
   readonly logger: ReturnType<typeof createLogger>
@@ -39,6 +80,8 @@ export type Container = {
   readonly analysisCache: AnalysisCachePort
   readonly tokenCost: TokenCostService
   readonly auth: AuthPort
+  readonly billingRepositories: BillingRepositories | null
+  readonly taskRepositories: TaskRepositories
   readonly messagingProvider: MessagingProviderPort
   readonly messageTemplateRepository: FileMessageTemplateRepository
   readonly engagementRepository: InMemoryEngagementRepository
@@ -81,10 +124,44 @@ export function buildContainer(): Container {
     ? new SupabaseAuthAdapter(config.supabase.url, config.supabase.anonKey, logger)
     : new NoopAuthAdapter()
 
+  // Con service role key la persistencia es real; sin ella se mantiene memoria (dev/tests).
+  let billingRepositories: BillingRepositories | null = null
+  let taskRepositories: TaskRepositories
+  if (config.supabase.url && config.supabase.serviceRoleKey) {
+    const store = createSupabaseStore(config.supabase.url, config.supabase.serviceRoleKey)
+    billingRepositories = {
+      subscriptions: new SupabaseSubscriptionRepository(store),
+      invoices: new SupabaseInvoiceRepository(store),
+      receipts: new SupabaseReceiptRepository(store),
+      payments: new SupabasePaymentRepository(store),
+      jobs: new SupabaseAudioJobRepository(store),
+    }
+    taskRepositories = {
+      workspaces: new SupabaseWorkspaceRepository(store),
+      projects: new SupabaseProjectRepository(store),
+      tasks: new SupabaseTaskRepository(store),
+      expenses: new SupabaseExpenseRepository(store),
+    }
+  } else {
+    taskRepositories = {
+      workspaces: new InMemoryWorkspaceRepository(),
+      projects: new InMemoryProjectRepository(),
+      tasks: new InMemoryTaskRepository(),
+      expenses: new InMemoryExpenseRepository(),
+    }
+  }
+
   const messageTemplateRepository = new FileMessageTemplateRepository()
 
   let messagingProvider: MessagingProviderPort
-  if (config.whatsapp.provider === 'twilio' && (config.whatsapp.twilio.accountSid || config.whatsapp.twilio.messagingServiceSid)) {
+  if (config.whatsapp.provider === 'meta' && config.whatsapp.meta.accessToken) {
+    messagingProvider = new MetaWhatsAppProvider({
+      accessToken: config.whatsapp.meta.accessToken,
+      phoneNumberId: config.whatsapp.meta.phoneNumberId,
+      apiBase: config.whatsapp.meta.apiBase,
+      timeoutMs: config.whatsapp.twilio.timeoutMs,
+    })
+  } else if (config.whatsapp.provider === 'twilio' && (config.whatsapp.twilio.accountSid || config.whatsapp.twilio.messagingServiceSid)) {
     messagingProvider = new TwilioWhatsAppProvider({
       accountSid: config.whatsapp.twilio.accountSid,
       authToken: config.whatsapp.twilio.authToken,
@@ -124,7 +201,12 @@ export function buildContainer(): Container {
     metricsRegistry.metrics,
   )
 
-  logger.info('container built', { provider: aiProvider.name, messaging: messagingProvider.name, authRequired: config.authRequired })
+  logger.info('container built', {
+    provider: aiProvider.name,
+    messaging: messagingProvider.name,
+    authRequired: config.authRequired,
+    persistence: billingRepositories ? 'supabase' : 'memory',
+  })
 
   return {
     config,
@@ -139,6 +221,8 @@ export function buildContainer(): Container {
     analysisCache,
     tokenCost,
     auth,
+    billingRepositories,
+    taskRepositories,
     messagingProvider,
     messageTemplateRepository,
     engagementRepository,

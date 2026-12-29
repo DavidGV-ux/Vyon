@@ -22,7 +22,7 @@ export type AppConfig = {
     readonly model: string
     readonly language: string
   }
-  readonly supabase: { readonly url: string; readonly anonKey: string }
+  readonly supabase: { readonly url: string; readonly anonKey: string; readonly serviceRoleKey: string }
   readonly whatsapp: {
     readonly provider: string
     readonly defaultLanguage: string
@@ -34,11 +34,23 @@ export type AppConfig = {
       readonly apiBase: string
       readonly timeoutMs: number
     }
+    readonly meta: {
+      readonly accessToken: string
+      readonly phoneNumberId: string
+      readonly apiBase: string
+    }
     readonly retention: { readonly enabled: boolean; readonly inactivityThresholdDays: number }
     readonly reactivation: { readonly enabled: boolean; readonly delaysDays: readonly number[] }
   }
+  readonly billing: {
+    readonly webhookSecret: string
+    readonly paymentProvider: string
+    readonly paymentApiBase: string
+    readonly paymentApiKey: string
+  }
   readonly authRequired: boolean
   readonly metricsEnabled: boolean
+  readonly metricsToken: string
   readonly version: string
 }
 
@@ -108,6 +120,7 @@ export function loadConfig(): AppConfig {
     supabase: {
       url: env('SUPABASE_URL', ''),
       anonKey: env('SUPABASE_ANON_KEY', ''),
+      serviceRoleKey: env('SUPABASE_SERVICE_ROLE_KEY', ''),
     },
     whatsapp: {
       provider: env('WHATSAPP_PROVIDER', 'twilio'),
@@ -120,6 +133,11 @@ export function loadConfig(): AppConfig {
         apiBase: env('TWILIO_API_BASE', 'https://api.twilio.com'),
         timeoutMs: envNumber('TWILIO_TIMEOUT_MS', 8000),
       },
+      meta: {
+        accessToken: env('WHATSAPP_META_ACCESS_TOKEN', ''),
+        phoneNumberId: env('WHATSAPP_META_PHONE_NUMBER_ID', ''),
+        apiBase: env('WHATSAPP_META_API_BASE', 'https://graph.facebook.com/v20.0'),
+      },
       retention: {
         enabled: envBool('WHATSAPP_RETENTION_ENABLED', true),
         inactivityThresholdDays: envNumber('WHATSAPP_RETENTION_THRESHOLD_DAYS', 30),
@@ -129,8 +147,15 @@ export function loadConfig(): AppConfig {
         delaysDays: envNumberList('WHATSAPP_REACTIVATION_DELAYS', [0, 3, 7]),
       },
     },
-    authRequired: envBool('AUTH_REQUIRED', false),
+    billing: {
+      webhookSecret: env('BILLING_WEBHOOK_SECRET', ''),
+      paymentProvider: env('PAYMENT_PROVIDER', 'simulated'),
+      paymentApiBase: env('PAYMENT_API_BASE', ''),
+      paymentApiKey: env('PAYMENT_API_KEY', ''),
+    },
+    authRequired: envBool('AUTH_REQUIRED', env('NODE_ENV', 'development') === 'production'),
     metricsEnabled: envBool('METRICS_ENABLED', true),
+    metricsToken: env('METRICS_TOKEN', ''),
     version: '0.2.0',
   }
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Invoice, Receipt } from './entities.js'
 import { formatMoney } from './entities.js'
 import type { PdfRendererPort, RenderedPdf } from './ports.js'
@@ -50,11 +51,11 @@ export class InvoicePdfRenderer implements PdfRendererPort {
 
     writer.text('CLIENTE', LEFT, y, { size: 8, bold: true, color: MUTED })
     writer.text(invoice.customerEmail ?? invoice.userId, LEFT, y - 13, { size: 10, color: INK })
-    writer.text('SUSCRIPCIÓN', LEFT + 250, y, { size: 8, bold: true, color: MUTED })
-    writer.text(invoice.subscriptionId, LEFT + 250, y - 13, { size: 10, color: INK })
-    writer.text('PERIODO FACTURADO', RIGHT, y, { size: 8, bold: true, align: 'right', color: MUTED })
-    writer.text(`${invoice.periodStart} → ${invoice.periodEnd}`, RIGHT, y - 13, {
-      size: 10,
+    writer.text('SUSCRIPCION', LEFT + 210, y, { size: 8, bold: true, color: MUTED })
+    writer.text(invoice.subscriptionId.slice(0, 18), LEFT + 210, y - 13, { size: 9, color: INK })
+    writer.text('PERIODO', RIGHT, y, { size: 8, bold: true, align: 'right', color: MUTED })
+    writer.text(`${invoice.periodStart} a ${invoice.periodEnd}`, RIGHT, y - 13, {
+      size: 9,
       align: 'right',
       color: INK,
     })
@@ -123,8 +124,9 @@ export class InvoicePdfRenderer implements PdfRendererPort {
     // Footer
     const footerY = writer.margin - 10
     writer.line(LEFT, footerY + 24, RIGHT, footerY + 24, RULE, 1)
+    const docHash = createHash('sha256').update(`${invoice.id}:${invoice.number}:${invoice.totalCents}:${invoice.issuedAt}`).digest('hex').slice(0, 16)
     writer.text(
-      `Factura generada automáticamente por Vyon · Documento equilibrado digitalmente · ${invoice.id}`,
+      `Factura generada automaticamente por Vyon - Hash ${docHash} - ${invoice.number}`,
       LEFT,
       footerY + 10,
       { size: 7.5, color: MUTED },
@@ -160,7 +162,7 @@ export class InvoicePdfRenderer implements PdfRendererPort {
     writer.text('Recibimos de', LEFT, y, { size: 8, bold: true, color: MUTED })
     writer.text(invoice.customerEmail ?? invoice.userId, LEFT, y - 14, { size: 10.5, color: INK })
     writer.text('Concepto', LEFT, y - 40, { size: 8, bold: true, color: MUTED })
-    writer.text(`Suscripción Vyon ${invoice.number} · ${invoice.periodStart} → ${invoice.periodEnd}`, LEFT, y - 54, {
+    writer.text(`Suscripcion Vyon ${invoice.number} - ${invoice.periodStart} a ${invoice.periodEnd}`, LEFT, y - 54, {
       size: 10.5,
       color: INK,
     })

@@ -1,5 +1,4 @@
 import express from 'express'
-import cors from 'cors'
 import helmet from 'helmet'
 import compression from 'compression'
 import type { AppConfig } from '../config/config.js'
@@ -48,27 +47,26 @@ export type HttpAppDeps = {
   readonly analysisCache?: AnalysisCachePort
   readonly tokenCost?: TokenCostService
   readonly version: string
+  /** When mounted inside createFullApp, global middleware and terminal handlers live in the outer app. */
+  readonly skipGlobalMiddleware?: boolean
 }
 
 export function createHttpApp(deps: HttpAppDeps): express.Express {
   const app = express()
   app.disable('x-powered-by')
-  app.use(helmet())
-  app.use(compression())
+  app.set('etag', 'strong')
 
-  // CORS: allowlist desde env (coma-separado). '*' → reflejar origen sin
-  // credenciales; lista explícita → credenciales habilitadas (MECL-057).
-  const configuredOrigins = deps.config.corsOrigin.split(',').map((value) => value.trim()).filter(Boolean)
-  const allowAnyOrigin = configuredOrigins.length === 0 || configuredOrigins.includes('*')
-  app.use(cors(allowAnyOrigin ? { origin: true, credentials: false } : { origin: configuredOrigins, credentials: true }))
+  if (!deps.skipGlobalMiddleware) {
+    app.use(helmet())
+    app.use(compression())
+    app.use(requestContextMiddleware(deps.logger, deps.metrics))
 
-  app.use(requestContextMiddleware(deps.logger))
+    // Raw stream endpoint must bypass JSON body parser
+    app.use('/api/v1/transcription/stream', express.raw({ type: '*/*', limit: '50mb' }))
 
-  // Raw stream endpoint must bypass JSON body parser
-  app.use('/api/v1/transcription/stream', express.raw({ type: '*/*', limit: '50mb' }))
-
-  app.use(express.json({ limit: '10mb', type: 'application/json' }))
-  app.use(express.urlencoded({ extended: false }))
+    app.use(express.json({ limit: '10mb', type: 'application/json' }))
+    app.use(express.urlencoded({ extended: false }))
+  }
 
   const authMiddleware = makeAuthMiddleware(deps.auth, deps.config.authRequired)
 
@@ -123,11 +121,20 @@ export function createHttpApp(deps: HttpAppDeps): express.Express {
     }
   })
 
-  // Metrics
-  app.get('/metrics', async (_req, res) => {
+  // Metrics (token-protected when METRICS_TOKEN is set)
+  app.get('/metrics', async (req, res) => {
     if (!deps.config.metricsEnabled) {
       res.status(404).end()
       return
+    }
+    const token = deps.config.metricsToken
+    if (token) {
+      const auth = req.header('authorization') ?? ''
+      const provided = auth.startsWith('Bearer ') ? auth.slice(7) : (req.query.token as string | undefined)
+      if (provided !== token) {
+        res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Metrics token required' } })
+        return
+      }
     }
     res.setHeader('Content-Type', deps.metricsRegistry.registry.contentType)
     res.end(await deps.metricsRegistry.registry.metrics())
@@ -183,6 +190,7 @@ export function createHttpApp(deps: HttpAppDeps): express.Express {
       const offset = Math.max(0, Number(req.query.offset ?? 0))
       const items = await deps.analysisRepository.list(limit, offset)
       const total = await deps.analysisRepository.count()
+      res.set('Cache-Control', 'private, max-age=30, stale-while-revalidate=60')
       res.json({ items, total, limit, offset })
     } catch (error) {
       next(error)
@@ -196,6 +204,7 @@ export function createHttpApp(deps: HttpAppDeps): express.Express {
         res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Analysis not found' } })
         return
       }
+      res.set('Cache-Control', 'private, max-age=60')
       res.json(item)
     } catch (error) {
       next(error)
@@ -220,6 +229,7 @@ export function createHttpApp(deps: HttpAppDeps): express.Express {
         language: body.language,
         prompt: body.prompt,
         analyze: body.analyze,
+        timeoutMs: deps.config.requestBudgetMs,
       })
       if (!result.ok) {
         res.status(result.error.status).json(result.error.toJSON())
@@ -231,17 +241,12 @@ export function createHttpApp(deps: HttpAppDeps): express.Express {
     }
   })
 
-  // Streaming transcription (SSE over a single POST with octet-stream body)
+  // Streaming transcription (SSE). Body is already buffered by express.raw().
   app.post('/api/v1/transcription/stream', authMiddleware, transcriptionRateLimit, async (req, res, next) => {
     try {
       const mediaType = (req.headers['content-type'] as string) || 'audio/webm'
       const language = (req.query.language as string) || undefined
-      const chunks: Buffer[] = []
-      const accumulator = new (await import('../audio/chunk-accumulator.js')).ChunkAccumulator({
-        partialIntervalMs: 4000,
-        minPartialBytes: 32 * 1024,
-        silenceRmsThreshold: 200,
-      })
+      const audio = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body ?? [])
 
       res.setHeader('Content-Type', 'text/event-stream')
       res.setHeader('Cache-Control', 'no-cache')
@@ -253,42 +258,36 @@ export function createHttpApp(deps: HttpAppDeps): express.Express {
         res.write(`data: ${JSON.stringify(data)}\n\n`)
       }
 
-      req.on('data', (chunk: Buffer) => {
-        chunks.push(chunk)
-        const { shouldTranscribePartial } = accumulator.append({ data: chunk, timestampMs: performance.now() })
-        if (shouldTranscribePartial) {
-          const buffer = accumulator.getBuffer()
-          deps.transcription.transcribe({ audio: buffer, mediaType, language }).then((r) => {
-            send('partial', { text: r.text, latencyMs: r.latencyMs })
-          }).catch((e: unknown) => {
-            send('error', { message: String(e) })
-          })
-        }
-      })
-
-      req.on('end', async () => {
-        try {
-          const finalBuffer = Buffer.concat(chunks)
-          const result = await deps.transcription.transcribe({ audio: finalBuffer, mediaType, language })
-          send('final', result)
-        } catch (e) {
-          send('error', { message: String(e) })
-        } finally {
-          res.end()
-        }
-      })
-
-      req.on('error', (e) => {
-        send('error', { message: String(e) })
+      if (audio.length === 0) {
+        send('error', { message: 'Audio body is empty' })
         res.end()
+        return
+      }
+
+      send('partial', { text: '', latencyMs: 0, state: 'processing' })
+      const result = await deps.transcription.transcribe({
+        audio,
+        mediaType,
+        language,
+        signal: AbortSignal.timeout(deps.config.requestBudgetMs),
       })
+      send('final', result)
+      res.end()
     } catch (error) {
+      // If headers already sent, emit SSE error instead of crashing the stream.
+      if (res.headersSent) {
+        res.write(`event: error\ndata: ${JSON.stringify({ message: String(error) })}\n\n`)
+        res.end()
+        return
+      }
       next(error)
     }
   })
 
-  app.use(notFoundHandler)
-  app.use(errorHandler)
+  if (!deps.skipGlobalMiddleware) {
+    app.use(notFoundHandler)
+    app.use(errorHandler)
+  }
 
   return app
 }

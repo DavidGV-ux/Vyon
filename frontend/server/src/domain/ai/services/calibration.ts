@@ -6,6 +6,7 @@ const PASS_THRESHOLD = 0.7
 export type CalibrationInput = {
   readonly outputKind: OutputKind
   readonly data: ParsedData
+  readonly threshold?: number
 }
 
 export class CalibrationService {
@@ -73,9 +74,10 @@ export class CalibrationService {
     }
 
     score = Math.max(0, Math.min(1, score))
+    const threshold = input.threshold ?? PASS_THRESHOLD
     return {
       score,
-      passed: score >= PASS_THRESHOLD,
+      passed: score >= threshold,
       attempts: 1,
       issues,
       repairs: [],

@@ -25,6 +25,7 @@ export type AnalyzeDocumentUseCaseOptions = {
   readonly cache?: AnalysisCachePort
   readonly tokenCost?: TokenCostService
   readonly maxTokensByKind?: Record<string, number>
+  readonly defaultMaxTokens?: number
 }
 
 function buildCacheKey(input: AnalyzeDocumentInput): string {
@@ -46,6 +47,7 @@ export class AnalyzeDocumentUseCase {
   private readonly cache?: AnalysisCachePort
   private readonly tokenCost?: TokenCostService
   private readonly maxTokensByKind?: Record<string, number>
+  private readonly defaultMaxTokens: number
 
   constructor(
     private readonly promptRepository: MasterPromptRepositoryPort,
@@ -61,6 +63,7 @@ export class AnalyzeDocumentUseCase {
     this.cache = options.cache
     this.tokenCost = options.tokenCost
     this.maxTokensByKind = options.maxTokensByKind
+    this.defaultMaxTokens = options.defaultMaxTokens ?? 2048
   }
 
   async execute(input: AnalyzeDocumentInput): Promise<Result<ParsedDocument, AppError>> {
@@ -100,7 +103,7 @@ export class AnalyzeDocumentUseCase {
       }
 
       const startedAt = this.clock.monotonicMs()
-      const maxTokens = this.maxTokensByKind?.[input.outputKind] ?? 2048
+      const maxTokens = this.maxTokensByKind?.[input.outputKind] ?? this.defaultMaxTokens
       let generation
       try {
         generation = await this.aiProvider.generate({
@@ -141,7 +144,11 @@ export class AnalyzeDocumentUseCase {
         continue
       }
 
-      const calibration = this.calibration.calibrate({ outputKind: input.outputKind, data: parsed.value })
+      const calibration = this.calibration.calibrate({
+        outputKind: input.outputKind,
+        data: parsed.value,
+        threshold: template.calibrationThreshold,
+      })
       const finalCalibration = { ...calibration, attempts }
 
       if (calibration.passed) {
@@ -184,7 +191,7 @@ export class AnalyzeDocumentUseCase {
       new AppError({
         code: 'AI_INVALID_RESPONSE',
         message: `Failed to produce a valid ${input.outputKind} document after ${attempts} attempt(s)`,
-        details: { issues: lastIssues, raw: lastRaw.slice(0, 500) },
+        details: { issues: lastIssues },
         retryable: true,
       }),
     )

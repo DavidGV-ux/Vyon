@@ -54,7 +54,7 @@ describe('TwilioWhatsAppProvider', () => {
     expect(init.method).toBe('POST')
     const headers = init.headers as Record<string, string>
     expect(headers.Authorization).toMatch(/^Basic /)
-    const body = init.body as FormData
+    const body = new URLSearchParams(String(init.body))
     expect(body.get('To')).toBe('whatsapp:+573001112233')
     expect(body.get('From')).toBe('whatsapp:+14155238886')
     expect(body.get('Body')).toBe('hola')
@@ -76,7 +76,7 @@ describe('TwilioWhatsAppProvider', () => {
     })
 
     await provider.send({ to: '+573001112233', kind: 'reactivation', body: 'hola' })
-    const body = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData
+    const body = new URLSearchParams(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))
     expect(body.get('MessagingServiceSid')).toBe('MG123')
     expect(body.get('From')).toBeNull()
   })

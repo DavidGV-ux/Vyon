@@ -16,6 +16,7 @@ export type TranscribeAudioInput = {
   readonly language?: string
   readonly prompt?: string
   readonly analyze?: { readonly outputKind: OutputKind }
+  readonly timeoutMs?: number
 }
 
 export type TranscribeAudioOutput = {
@@ -65,6 +66,7 @@ export class TranscribeAudioUseCase {
         mediaType: input.mediaType,
         language: input.language,
         prompt: input.prompt,
+        signal: AbortSignal.timeout(input.timeoutMs ?? 3800),
       })
     } catch (error) {
       this.logger.error('transcription failed', { error: String(error) })

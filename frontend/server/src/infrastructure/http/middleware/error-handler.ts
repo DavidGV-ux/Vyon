@@ -8,8 +8,12 @@ export function notFoundHandler(req: Request, res: Response): void {
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
   const logger = req.ctx?.logger
   if (isAppError(err)) {
-    if (err.status >= 500) logger?.error('server error', { error: err.message, code: err.code })
-    else logger?.warn('client error', { error: err.message, code: err.code })
+    if (err.status >= 500) {
+      logger?.error('server error', { error: err.message, code: err.code, details: err.details })
+      res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error', retryable: true } })
+      return
+    }
+    logger?.warn('client error', { error: err.message, code: err.code })
     res.status(err.status).json(err.toJSON())
     return
   }
